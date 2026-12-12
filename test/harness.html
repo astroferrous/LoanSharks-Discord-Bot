@@ -91,6 +91,7 @@ window.fetch = async (url, opts = {}) => {
     else if (opts.body) payload = JSON.parse(opts.body);
     calls.push({ method: opts.method, path, payload, file, auth: opts.headers?.Authorization });
     if (path.endsWith('/roles')) return new Response(JSON.stringify(ROLES));
+    if (path === '/users/@me') return new Response(JSON.stringify({ username: 'LoanSharks Bounties' }));
     if (opts.method === 'POST' && path.startsWith('/channels/')) return new Response(JSON.stringify({ id: String(nextId++) }));
     return new Response(JSON.stringify({ id: 'x' }));
   }
@@ -214,6 +215,35 @@ env.SHEET_SECRET = saved;
 
 r = await send({ ...submitI('1010', khan, 'Barrows item'), member: undefined, user: { id: '201' } });
 check('/submit in a DM is refused', lastEdit(r).includes('not in a DM'), lastEdit(r));
+
+r = await worker.fetch(new Request('https://bot.test/check'), env, { waitUntil() {} });
+const report = await r.text();
+check('/check reports every setting, the bounties, the token and the sheet', report.includes('OK    SHEET_SECRET is set') && report.includes('OK    Bounties tab: 3 bounties')
+  && report.includes('OK    Bot token works') && report.includes('OK    Sheet script answers'), report);
+const noCsv = { ...env, BOUNTIES_CSV: '' };
+r = await worker.fetch(new Request('https://bot.test/check'), noCsv, { waitUntil() {} });
+check('/check spots a missing setting', (await r.text()).includes('FIX   BOUNTIES_CSV is MISSING'));
+const body = JSON.stringify({ type: 4, guild_id: 'g1', data: { name: 'submit', options: [{ name: 'bounty', value: 'z', focused: true }] } });
+const ts = String(Math.floor(Date.now() / 1000));
+const sig = toHex(await crypto.subtle.sign('Ed25519', keys.privateKey, new TextEncoder().encode(ts + body)));
+r = await worker.fetch(new Request('https://bot.test/', { method: 'POST', headers: { 'X-Signature-Ed25519': sig, 'X-Signature-Timestamp': ts }, body }), noCsv, { waitUntil() {} });
+const choices = (await r.json()).data.choices;
+check('A broken bounty search shows the problem in the list', choices.length === 1 && choices[0].name.includes('BOUNTIES_CSV isn\'t set'), JSON.stringify(choices));
+
+cache_reset: {
+  const html = { ...env, BOUNTIES_CSV: 'https://docs.google.com/spreadsheets/d/e/XYZ/pubhtml?gid=7&single=true' };
+  let asked = '';
+  const real = window.fetch;
+  window.fetch = async (url, opts) => { if (String(url).startsWith('https://docs.google.com/')) { asked = String(url); return new Response('<!DOCTYPE html><html>page</html>'); } return real(url, opts); };
+  r = await worker.fetch(new Request('https://bot.test/check'), html, { waitUntil() {} });
+  const text = await r.text();
+  check('A pubhtml link is turned into its CSV link', asked.includes('/pub?') && asked.includes('output=csv') && asked.includes('gid=7'), asked);
+  check('A web page instead of CSV gets a clear message', text.includes('gives a web page, not CSV'), text);
+  window.fetch = async (url, opts) => String(url).startsWith('https://docs.google.com/') ? new Response('Ship,Length\nRaft,2') : real(url, opts);
+  r = await worker.fetch(new Request('https://bot.test/check'), html, { waitUntil() {} });
+  check('The wrong tab gets a clear message', (await r.text()).includes('isn\'t the Bounties tab'));
+  window.fetch = real;
+}
 
 out.push('', failures ? failures + ' FAILED' : 'All passed');
 document.getElementById('out').innerHTML = out.map(l => `<span class="${l.startsWith('✘') || l.includes('FAILED') ? 'bad' : 'ok'}">${l.replace(/</g, '&lt;')}</span>`).join('\n');

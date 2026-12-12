@@ -11,7 +11,7 @@
  *
  * It keeps every submission on a private Submissions tab (made the first time it's needed; never publish it).
  * Approving adds 1 to the team's column for that bounty on the Bounties tab, exactly as a host would by hand.
- * Works with any sheet whose Bounties tab has: Task in column A, the reward (Rolls, Shots…) in D,
+ * Works with any sheet whose Bounties tab has: Task in column A, the reward (Rolls, Shots...) in D,
  * the Limit in E, and one column per team from G onward headed by the team's name.
  */
 
@@ -29,6 +29,7 @@ function botRequest(book, request) {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(20000)) return { ok: false, error: 'The sheet is busy. Try again in a moment.' };
   try {
+    if (request.action === 'ping') return { ok: true };
     if (request.action === 'submit') return botSubmit(book, request);
     if (request.action === 'links') return botLinks(book, request);
     if (request.action === 'approve') return botReview(book, request, 'Approved');

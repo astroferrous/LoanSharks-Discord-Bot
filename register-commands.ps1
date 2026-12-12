@@ -27,7 +27,8 @@ $commands = @(
 $body = ConvertTo-Json -InputObject $commands -Depth 6
 $uri = "https://discord.com/api/v10/applications/$ApplicationId/guilds/$ServerId/commands"
 try {
-  $result = Invoke-RestMethod -Method Put -Uri $uri -Headers @{ Authorization = "Bot $token" } -ContentType 'application/json' -Body $body
+  # Discord refuses requests (error 40333) unless the User-Agent starts with "DiscordBot".
+  $result = Invoke-RestMethod -Method Put -Uri $uri -Headers @{ Authorization = "Bot $token" } -UserAgent 'DiscordBot (LoanSharks-Submissions, 1.0)' -ContentType 'application/json' -Body $body
   Write-Host "Registered: /$($result.name -join ', /') in server $ServerId." -ForegroundColor Green
 } catch {
   Write-Host "Discord refused: $($_.Exception.Message)" -ForegroundColor Red
