@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Submissions bot tests</title>
+<style>body{font:14px/1.4 system-ui,sans-serif;margin:20px;background:#111;color:#ddd}.ok{color:#7d7}.bad{color:#f77}pre{white-space:pre-wrap}</style>
+<h1>Submissions bot tests</h1>
+<pre id="out">Running…</pre>
+<script type="module">
+// Runs the real worker.js and sheet/bot.gs against a pretend Discord server and a pretend event sheet.
+import worker from '../worker.js';
+
+const out = [];
+let failures = 0;
+const check = (name, pass, detail = '') => { out.push((pass ? '✔ ' : '✘ ') + name + (pass ? '' : '  → ' + detail)); if (!pass) failures++; };
+
+// ---------------------------------------------------------------- a pretend Google Sheet
+function Sheet(name, rows) { this.name = name; this.d = rows.map(r => r.slice()); this.formats = {}; }
+Sheet.prototype = {
+  cell(r, c) { return (this.d[r - 1] || [])[c - 1] ?? ''; },
+  getLastRow() { let n = this.d.length; while (n > 0 && !(this.d[n - 1] || []).some(v => v !== '' && v != null)) n--; return n; },
+  getLastColumn() { return Math.max(0, ...this.d.map(r => r.length)); },
+  setFrozenRows() {},
+  getRange(r0, c0, nr = 1, nc = 1) {
+    const s = this;
+    const grid = () => Array.from({ length: nr }, (_, i) => Array.from({ length: nc }, (_, j) => s.cell(r0 + i, c0 + j)));
+    const range = {
+      getValues: grid,
+      getDisplayValues: () => grid().map(r => r.map(v => (v instanceof Date ? 'date' : String(v)))),
+      getValue: () => s.cell(r0, c0),
+      setValue(v) { return range.setValues([[v]]); },
+      setValues(v) {
+        v.forEach((row, i) => row.forEach((x, j) => {
+          while (s.d.length < r0 + i) s.d.push([]);
+          // Like Sheets: a leading apostrophe means "plain text" and isn't shown.
+          s.d[r0 + i - 1][c0 + j - 1] = typeof x === 'string' && x.startsWith("'") ? x.slice(1) : x;
+          if (typeof x === 'string' && x.startsWith('=')) s.formulaWritten = true;
+        }));
+        return range;
+      },
+      setNumberFormat() { return range; },
+      setFontWeight() { return range; },
+    };
+    return range;
+  },
+};
+const TEAMS = ['Khan\'s Canoe', 'Astro Knots'];
+const bounties = new Sheet('Bounties', [
+  ['Task', 'Category', 'Details', 'Rolls', 'Limit', 'Icon', ...TEAMS],
+  ['Zulrah unique', 'Bosses', '', 2, 3, '', 0, 2],
+  ['Any pet', 'Pets', '', 5, 1, '', 1, ''],
+  ['Barrows item', 'Bosses', '', 1, 5, '', '', ''],
+]);
+const tabs = { Bounties: bounties };
+const book = {
+  getSheetByName: n => tabs[n] || null,
+  insertSheet: n => (tabs[n] = new Sheet(n, [])),
+};
+const props = { BOT_SECRET: 'sheet secret phrase' };
+const gsEnv = {
+  SpreadsheetApp: { getActive: () => book, flush() {} },
+  LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
+  PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] || null }) },
+  Utilities: { sleep() {} },
+};
+const gs = await (await fetch('../sheet/bot.gs', { cache: 'no-store' })).text();
+const botRequest = new Function(...Object.keys(gsEnv), gs + '\nreturn botRequest;')(...Object.values(gsEnv));
+
+// ---------------------------------------------------------------- a pretend Discord, CSV and sheet web app
+const keys = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
+const toHex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
+const env = {
+  DISCORD_APPLICATION_ID: '111', DISCORD_PUBLIC_KEY: toHex(await crypto.subtle.exportKey('raw', keys.publicKey)),
+  DISCORD_BOT_TOKEN: 'bot-token', REVIEW_CHANNEL_ID: '900', HOST_ROLE_ID: 'r-host',
+  BOUNTIES_CSV: 'https://sheet.test/bounties.csv', SHEET_URL: 'https://script.test/exec', SHEET_SECRET: 'sheet secret phrase',
+};
+const ROLES = [{ id: 'r-khan', name: 'Khan\'s Canoe' }, { id: 'r-astro', name: 'astro knots' }, { id: 'r-host', name: 'Host' }];
+let calls = [], nextId = 5000;
+const csv = () => bounties.d.map(r => r.map(v => '"' + String(v).replace(/"/g, '""') + '"').join(',')).join('\n');
+window.fetch = async (url, opts = {}) => {
+  url = String(url);
+  if (url.startsWith(env.BOUNTIES_CSV)) return new Response(csv());
+  if (url.startsWith('https://cdn.test/')) return new Response(new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' }));
+  if (url === env.SHEET_URL) {
+    const body = JSON.parse(opts.body);
+    calls.push({ sheet: body.action });
+    return new Response(JSON.stringify(body.bot ? botRequest(book, body) : { ok: false }));
+  }
+  if (url.startsWith('https://discord.com/api/v10')) {
+    const path = url.slice('https://discord.com/api/v10'.length);
+    let payload = null, file = false;
+    if (opts.body instanceof FormData) { payload = JSON.parse(opts.body.get('payload_json')); file = !!opts.body.get('files[0]'); }
+    else if (opts.body) payload = JSON.parse(opts.body);
+    calls.push({ method: opts.method, path, payload, file, auth: opts.headers?.Authorization });
+    if (path.endsWith('/roles')) return new Response(JSON.stringify(ROLES));
+    if (opts.method === 'POST' && path.startsWith('/channels/')) return new Response(JSON.stringify({ id: String(nextId++) }));
+    return new Response(JSON.stringify({ id: 'x' }));
+  }
+  throw new Error('unexpected fetch ' + url);
+};
+
+async function send(interaction, { sign = true } = {}) {
+  const body = JSON.stringify(interaction);
+  const ts = String(Math.floor(Date.now() / 1000));
+  const sig = toHex(await crypto.subtle.sign('Ed25519', keys.privateKey, new TextEncoder().encode(ts + body)));
+  const headers = sign ? { 'X-Signature-Ed25519': sig, 'X-Signature-Timestamp': ts } : { 'X-Signature-Ed25519': '00'.repeat(64), 'X-Signature-Timestamp': ts };
+  const waits = [];
+  calls = [];
+  const res = await worker.fetch(new Request('https://bot.test/', { method: 'POST', headers, body }), env, { waitUntil: p => waits.push(p) });
+  await Promise.all(waits);
+  return { status: res.status, body: res.status === 200 ? await res.json() : await res.text(), calls };
+}
+
+const member = (id, roles, perms = '0', nick = null) => ({ user: { id, username: 'user' + id, global_name: 'Player ' + id }, nick, roles, permissions: perms });
+const submitI = (id, m, bounty, extra = {}) => ({
+  type: 2, id, token: 'tok' + id, guild_id: 'g1', channel_id: '700', member: m,
+  data: { name: 'submit', options: [{ name: 'bounty', type: 3, value: bounty }, { name: 'screenshot', type: 11, value: 'a1' },
+    ...(extra.note ? [{ name: 'note', type: 3, value: extra.note }] : [])],
+    resolved: { attachments: { a1: { id: 'a1', filename: 'drop.png', content_type: extra.type || 'image/png', url: 'https://cdn.test/drop.png' } } } },
+});
+const subs = () => tabs.Submissions?.d || [];
+const edits = r => r.calls.filter(c => c.method === 'PATCH' && c.path.includes('@original'));
+const lastEdit = r => edits(r).at(-1)?.payload?.content || '';
+
+// ---------------------------------------------------------------- the tests
+let r = await worker.fetch(new Request('https://bot.test/'), env, { waitUntil() {} });
+check('GET says the bot is running', (await r.text()).includes('running'));
+
+r = await send({ type: 1 }, { sign: false });
+check('Unsigned requests are refused', r.status === 401, r.status);
+
+r = await send({ type: 1 });
+check('Discord PING gets PONG', r.body.type === 1, JSON.stringify(r.body));
+
+r = await send({ type: 4, guild_id: 'g1', data: { name: 'submit', options: [{ name: 'bounty', value: 'zul', focused: true }] } });
+check('Autocomplete finds the bounty and shows its reward', r.body.type === 8 && r.body.data.choices.length === 1 && r.body.data.choices[0].name === 'Zulrah unique · 2 rolls', JSON.stringify(r.body));
+r = await send({ type: 4, guild_id: 'g1', data: { name: 'submit', options: [{ name: 'bounty', value: '', focused: true }] } });
+check('Autocomplete lists every bounty when nothing is typed', r.body.data.choices.length === 3, r.body.data.choices.length);
+
+const khan = member('201', ['r-khan'], '0', 'Cleaned Bong');
+r = await send(submitI('1001', khan, 'zulrah UNIQUE', { note: '=HYPERLINK("http://evil","x")' }));
+check('/submit answers privately straight away', r.body.type === 5 && r.body.data.flags === 64, JSON.stringify(r.body));
+const receipt = r.calls.find(c => c.method === 'POST' && c.path === '/channels/700/messages');
+const review = r.calls.find(c => c.method === 'POST' && c.path === '/channels/900/messages');
+check('A receipt with the screenshot is posted where they submitted', receipt && receipt.file && receipt.payload.content.includes('**Zulrah unique** for **Khan\'s Canoe**'), JSON.stringify(receipt));
+check('The receipt doesn\'t ping anyone', receipt && receipt.payload.allowed_mentions?.parse?.length === 0);
+check('The review channel gets the screenshot, details and buttons', review && review.file && review.payload.embeds[0].title === 'Zulrah unique'
+  && review.payload.components[0].components.map(b => b.custom_id).join() === 'approve:1001:700:5000,reject:1001:700:5000', JSON.stringify(review?.payload));
+check('The review shows the team\'s claims so far', review.payload.embeds[0].fields.some(f => f.name === 'Team claims' && f.value === '0 of 3 claims'));
+check('The player is told it was sent', lastEdit(r).startsWith('✅ Sent **Zulrah unique** for review'), lastEdit(r));
+check('Bot token is sent to Discord, but not on webhook edits', receipt.auth === 'Bot bot-token' && !edits(r)[0].auth);
+let row = subs().find(x => x[0] === '1001');
+check('The sheet records it as Pending', row && row[7] === 'Pending' && row[4] === 'Khan\'s Canoe' && row[5] === 'Zulrah unique' && row[2] === 'Cleaned Bong', JSON.stringify(row));
+check('A formula in the note is stored as plain text', row && row[6] === '=HYPERLINK("http://evil","x")' && !tabs.Submissions.formulaWritten, JSON.stringify(row?.[6]));
+check('The sheet keeps links to both messages', row && row[11].endsWith('/900/5001') && row[12].endsWith('/700/5000'), JSON.stringify(row?.slice(11)));
+
+r = await send(submitI('1002', member('202', []), 'Zulrah unique'));
+check('No team role: told to ask a host, nothing posted', lastEdit(r).includes('don\'t have a team role') && !r.calls.some(c => c.method === 'POST'), lastEdit(r));
+r = await send(submitI('1003', member('203', ['r-khan', 'r-astro']), 'Zulrah unique'));
+check('Two team roles: refused', lastEdit(r).includes('more than one team role'), lastEdit(r));
+r = await send(submitI('1004', khan, 'Not a bounty'));
+check('Unknown bounty: refused', lastEdit(r).includes('isn\'t on the Bounty Board'), lastEdit(r));
+r = await send(submitI('1005', khan, 'Any pet'));
+check('Bounty already at its limit: refused before posting', lastEdit(r).includes('already claimed Any pet 1 of 1') && !r.calls.some(c => c.method === 'POST'), lastEdit(r));
+r = await send(submitI('1006', khan, 'Zulrah unique', { type: 'application/pdf' }));
+check('A file that isn\'t an image: refused', lastEdit(r).includes('has to be an image'), lastEdit(r));
+const astro = member('204', ['r-astro']);
+r = await send(submitI('1007', astro, 'Zulrah unique'));
+check('Team role matched however it\'s capitalised', lastEdit(r).startsWith('✅') && subs().find(x => x[0] === '1007')?.[4] === 'Astro Knots', lastEdit(r));
+
+const reviewMsg = { id: '5001', embeds: [review.payload.embeds[0]] };
+const buttonI = (id, m, custom) => ({ type: 3, id, token: 'tok' + id, guild_id: 'g1', channel_id: '900', member: m, message: reviewMsg, data: { custom_id: custom } });
+r = await send(buttonI('2001', khan, 'approve:1001:700:5000'));
+check('Players can\'t approve', r.body.type === 4 && r.body.data.content.includes('Only hosts') && bounties.d[1][6] === 0, JSON.stringify(r.body));
+
+const host = member('300', ['r-host'], '0', 'Astroferrous');
+r = await send(buttonI('2002', host, 'approve:1001:700:5000'));
+check('Approve acknowledges straight away', r.body.type === 6, JSON.stringify(r.body));
+check('Approve adds 1 to the team\'s claims on Bounties', bounties.d[1][6] === 1, bounties.d[1][6]);
+row = subs().find(x => x[0] === '1001');
+check('The submission is marked Approved by the host', row[7] === 'Approved' && row[8] === 'Astroferrous', JSON.stringify(row));
+const reviewEdit = edits(r)[0];
+check('The review turns green, says who approved, and loses its buttons', reviewEdit && reviewEdit.payload.embeds[0].color === 0x4fb35a
+  && reviewEdit.payload.components.length === 0 && reviewEdit.payload.embeds[0].fields.at(-1).value.includes('Approved by Astroferrous · team now has 1 of 3 claims'), JSON.stringify(reviewEdit?.payload));
+const receiptEdit = r.calls.find(c => c.method === 'PATCH' && c.path === '/channels/700/messages/5000');
+check('The player\'s receipt says it was approved', receiptEdit && receiptEdit.payload.content.includes('was approved: +2 rolls'), JSON.stringify(receiptEdit?.payload));
+
+r = await send(buttonI('2003', host, 'approve:1001:700:5000'));
+check('Approving twice is refused, and the count stays at 1', bounties.d[1][6] === 1 && r.calls.some(c => c.method === 'POST' && c.path === '/webhooks/111/tok2003' && c.payload.content.includes('already approved')),
+  JSON.stringify(r.calls.map(c => c.payload?.content)));
+
+const admin = member('301', [], String(0x8));
+r = await send(buttonI('2004', admin, 'reject:1007:700:5002'));
+check('Server admins can review too; Reject asks for a reason', r.body.type === 9 && r.body.data.custom_id === 'rejectreason:1007:700:5002', JSON.stringify(r.body));
+const reasonI = { type: 5, id: '2005', token: 'tok2005', guild_id: 'g1', channel_id: '900', member: admin, message: reviewMsg,
+  data: { custom_id: 'rejectreason:1007:700:5002', components: [{ type: 1, components: [{ type: 4, custom_id: 'reason', value: ' The passphrase isn\'t visible. ' }] }] } };
+r = await send(reasonI);
+row = subs().find(x => x[0] === '1007');
+check('Reject records the reason and doesn\'t change the claims', row[7] === 'Rejected' && row[10] === 'The passphrase isn\'t visible.' && bounties.d[1][7] === 2, JSON.stringify(row));
+const rejectReceipt = r.calls.find(c => c.method === 'PATCH' && c.path === '/channels/700/messages/5002');
+check('The player\'s receipt shows the reason', rejectReceipt && rejectReceipt.payload.content.includes('wasn\'t approved: The passphrase isn\'t visible.'), JSON.stringify(rejectReceipt?.payload));
+check('The review turns red', edits(r)[0]?.payload.embeds[0].color === 0xd9463e);
+
+// The host reached the limit by hand while a submission waited.
+r = await send(submitI('1008', astro, 'Zulrah unique'));
+bounties.d[1][7] = 3;
+r = await send(buttonI('2006', host, 'approve:1008:700:' + (nextId - 2)));
+check('Approving past the limit is refused', bounties.d[1][7] === 3 && r.calls.some(c => c.path === '/webhooks/111/tok2006' && c.payload.content.includes('already at the limit')),
+  JSON.stringify(r.calls.map(c => c.payload?.content)));
+
+const saved = env.SHEET_SECRET;
+env.SHEET_SECRET = 'wrong';
+r = await send(submitI('1009', khan, 'Barrows item'));
+check('A wrong sheet secret is refused', lastEdit(r).includes('isn\'t allowed to use this sheet') && !subs().some(x => x[0] === '1009'), lastEdit(r));
+env.SHEET_SECRET = saved;
+
+r = await send({ ...submitI('1010', khan, 'Barrows item'), member: undefined, user: { id: '201' } });
+check('/submit in a DM is refused', lastEdit(r).includes('not in a DM'), lastEdit(r));
+
+out.push('', failures ? failures + ' FAILED' : 'All passed');
+document.getElementById('out').innerHTML = out.map(l => `<span class="${l.startsWith('✘') || l.includes('FAILED') ? 'bad' : 'ok'}">${l.replace(/</g, '&lt;')}</span>`).join('\n');
+window.__result = { failures, out };
+</script>
