@@ -1,0 +1,38 @@
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <radialGradient id="sea" cx="50%" cy="35%" r="70%">
+      <stop offset="0" stop-color="#1d5d86"/><stop offset="0.6" stop-color="#0d3456"/><stop offset="1" stop-color="#061a2e"/>
+    </radialGradient>
+    <linearGradient id="deep" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0b2f4f"/><stop offset="1" stop-color="#041321"/>
+    </linearGradient>
+    <linearGradient id="fin" x1="0" y1="0" x2="1" y2="0.3">
+      <stop offset="0" stop-color="#c7d6e0"/><stop offset="0.45" stop-color="#8aa3b6"/><stop offset="1" stop-color="#4b6478"/>
+    </linearGradient>
+    <radialGradient id="gold" cx="38%" cy="32%" r="75%">
+      <stop offset="0" stop-color="#fff1b0"/><stop offset="0.45" stop-color="#f0c24a"/><stop offset="1" stop-color="#a8741a"/>
+    </radialGradient>
+    <clipPath id="disc"><circle cx="512" cy="512" r="500"/></clipPath>
+  </defs>
+  <rect width="1024" height="1024" fill="#061a2e"/>
+  <g clip-path="url(#disc)">
+    <rect width="1024" height="1024" fill="url(#sea)"/>
+        <!-- fin -->
+    <path d="M230 700 C 360 640, 470 470, 560 300 C 600 225, 660 190, 735 185 C 680 260, 650 380, 660 500 C 668 590, 720 650, 800 700 Z" fill="url(#fin)"/>
+    <path d="M735 185 C 680 260, 650 380, 660 500 C 668 590, 720 650, 800 700 L 740 700 C 650 640, 620 560, 625 470 C 630 360, 670 260, 735 185 Z" fill="#33495b" opacity="0.6"/>
+    <path d="M300 680 C 400 610, 480 480, 560 330" fill="none" stroke="#e8f1f6" stroke-width="12" stroke-linecap="round" opacity="0.55"/>
+    <!-- water -->
+    <path d="M0 660 C 90 620, 170 620, 256 660 S 426 700, 512 660 S 682 620, 768 660 S 938 700, 1024 660 L1024 1024 L0 1024Z" fill="url(#deep)"/>
+    <path d="M0 660 C 90 620, 170 620, 256 660 S 426 700, 512 660 S 682 620, 768 660 S 938 700, 1024 660" fill="none" stroke="#9fd8f0" stroke-width="22" stroke-linecap="round"/>
+    <path d="M120 790 C 190 765, 250 765, 320 790 M600 820 C 670 795, 730 795, 800 820" fill="none" stroke="#2f7aa6" stroke-width="16" stroke-linecap="round" opacity="0.8"/>
+    <!-- coin with tick -->
+    <g transform="translate(300 330)">
+      <circle r="150" fill="#5a3b08" opacity="0.35" transform="translate(10 14)"/>
+      <circle r="150" fill="url(#gold)"/>
+      <circle r="118" fill="none" stroke="#a8741a" stroke-width="12"/>
+      <path d="M-62 4 L-18 50 L68 -46" fill="none" stroke="#2f6b1e" stroke-width="40" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M-62 4 L-18 50 L68 -46" fill="none" stroke="#5fd34a" stroke-width="24" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+  </g>
+  <circle cx="512" cy="512" r="488" fill="none" stroke="#d8b25a" stroke-width="24"/>
+</svg>
