@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Submissions bot tests: Coxmas</title>
+<style>body{font:14px/1.4 system-ui,sans-serif;margin:20px;background:#111;color:#ddd}.ok{color:#7d7}.bad{color:#f77}pre{white-space:pre-wrap}</style>
+<h1>Submissions bot tests: Coxmas mode</h1>
+<pre id="out">Running…</pre>
+<script type="module">
+// Runs the real worker.js, sheet/bot.gs and sheet/coxmas-endpoint.gs in Coxmas mode,
+// against a pretend Discord server and a pretend Coxmas sheet laid out like the real one.
+const { default: worker } = await import('../worker.js?v=' + Date.now());   // always the latest file, never a cached copy
+
+const out = [];
+let failures = 0;
+const check = (name, pass, detail = '') => { out.push((pass ? '✔ ' : '✘ ') + name + (pass ? '' : '  → ' + detail)); if (!pass) failures++; };
+
+// ---------------------------------------------------------------- a pretend Google Sheet
+function Sheet(name, rows) { this.name = name; this.d = rows.map(r => r.slice()); this.formats = {}; }
+Sheet.prototype = {
+  cell(r, c) { return (this.d[r - 1] || [])[c - 1] ?? ''; },
+  getLastRow() { let n = this.d.length; while (n > 0 && !(this.d[n - 1] || []).some(v => v !== '' && v != null)) n--; return n; },
+  getLastColumn() { return Math.max(0, ...this.d.map(r => r.length)); },
+  setFrozenRows() {},
+  getRange(r0, c0, nr = 1, nc = 1) {
+    const s = this;
+    const grid = () => Array.from({ length: nr }, (_, i) => Array.from({ length: nc }, (_, j) => s.cell(r0 + i, c0 + j)));
+    let format = null;
+    const range = {
+      getValues: grid,
+      getDisplayValues: () => grid().map(r => r.map(v => (v instanceof Date ? 'date' : String(v)))),
+      getValue: () => s.cell(r0, c0),
+      setValue(v) { return range.setValues([[v]]); },
+      setValues(v) {
+        v.forEach((row, i) => row.forEach((x, j) => {
+          while (s.d.length < r0 + i) s.d.push([]);
+          // Like Sheets: "1/3" typed into a cell that isn't plain text becomes a date.
+          if (typeof x === 'string' && /^\d+\/\d+$/.test(x) && format !== '@') x = new Date();
+          s.d[r0 + i - 1][c0 + j - 1] = typeof x === 'string' && x.startsWith("'") ? x.slice(1) : x;
+        }));
+        return range;
+      },
+      setNumberFormat(f) { format = f; return range; },
+      setFontWeight() { return range; },
+    };
+    return range;
+  },
+};
+const TILES = ['Coal', 'Milk and Cookies', 'A puppy!', 'Office Party', 'Dear Santa', 'The Grinch', 'The Big Present', 'Stocking Stuffer', 'Gift Cards'];
+const GOALS = [1, 3, 1, 1, 2, 1, 1, 1, 3];
+const blank = () => GOALS.map(g => '0/' + g);
+// Like the real tab: a title row first, the table, a Wish list column, then a sign-up roster further right.
+const progress = new Sheet('Leaderboard', [
+  ['Coxmas 2026', '', '', '', '', '', '', '', '', '', '', '', ''],
+  ['Tile Progress', ...TILES, 'Wish list', '', 'Username'],
+  ['Astroferrous', ...blank(), 'Twisted bow', '', 'zeta'],
+  ['Cleaned Bong', ...blank(), 'Elder maul', '', 'Astroferrous'],
+  ['Dirt Leg', '0/1', '2/3', '0/1', '0/1', '0/2', '0/1', '0/1', '0/1', '0/3', '', '', 'Cleaned Bong'],
+  ['', '', '', '', '', '', '', '', '', '', '', '', 'Dirt Leg'],
+  ['Notes', 'ask Astro', '', '', '', '', '', '', '', '', '', '', ''],
+]);
+const tabs = { Leaderboard: progress };
+const book = {
+  getSheetByName: n => tabs[n] || null,
+  getSheets: () => Object.values(tabs),
+  insertSheet: n => (tabs[n] = new Sheet(n, [])),
+};
+const props = { BOT_SECRET: 'sheet secret phrase' };
+const gsEnv = {
+  SpreadsheetApp: { getActive: () => book, flush() {} },
+  LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
+  PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] || null }) },
+  Utilities: { sleep() {} },
+  ContentService: { MimeType: { JSON: 'json' }, createTextOutput: text => ({ text, setMimeType() { return this; } }) },
+};
+const source = async f => (await fetch(f, { cache: 'no-store' })).text();
+const gs = (await source('../sheet/bot.gs')) + '\n' + (await source('../sheet/coxmas-endpoint.gs'));
+const { doPost, doGet } = new Function(...Object.keys(gsEnv), gs + '\nreturn { doPost, doGet };')(...Object.values(gsEnv));
+
+// ---------------------------------------------------------------- a pretend Discord, CSV and the sheet's web app
+const keys = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
+const toHex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
+const env = {
+  DISCORD_APPLICATION_ID: '111', DISCORD_PUBLIC_KEY: toHex(await crypto.subtle.exportKey('raw', keys.publicKey)),
+  DISCORD_BOT_TOKEN: 'bot-token', REVIEW_CHANNEL_ID: '900', HOST_ROLE_ID: 'r-host', EVENT_MODE: 'Coxmas',
+  PROGRESS_CSV: 'https://docs.google.com/spreadsheets/d/e/COX/pubhtml/sheet?headers=false&gid=0',
+  SHEET_URL: 'https://script.test/exec', SHEET_SECRET: 'sheet secret phrase',
+};
+let calls = [], nextId = 5000, csvAsked = '';
+const csv = () => progress.d.map(r => r.map(v => '"' + String(v instanceof Date ? '12/12/2026' : v).replace(/"/g, '""') + '"').join(',')).join('\n');
+window.fetch = async (url, opts = {}) => {
+  url = String(url);
+  if (url.startsWith('https://docs.google.com/')) { csvAsked = url; return new Response(csv()); }
+  if (url.startsWith('https://cdn.test/')) return new Response(new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' }));
+  if (url === env.SHEET_URL) {
+    const body = JSON.parse(opts.body);
+    calls.push({ sheet: body.action, body });
+    return new Response(doPost({ postData: { contents: opts.body } }).text);
+  }
+  if (url.startsWith('https://discord.com/api/v10')) {
+    const path = url.slice('https://discord.com/api/v10'.length);
+    let payload = null, file = false;
+    if (opts.body instanceof FormData) { payload = JSON.parse(opts.body.get('payload_json')); file = !!opts.body.get('files[0]'); }
+    else if (opts.body) payload = JSON.parse(opts.body);
+    calls.push({ method: opts.method, path, payload, file });
+    if (path.endsWith('/roles')) throw new Error('Coxmas mode should not need roles');
+    if (path === '/users/@me') return new Response(JSON.stringify({ username: 'LoanSharks Bounties' }));
+    if (opts.method === 'POST' && path.startsWith('/channels/')) return new Response(JSON.stringify({ id: String(nextId++) }));
+    return new Response(JSON.stringify({ id: 'x' }));
+  }
+  throw new Error('unexpected fetch ' + url);
+};
+
+async function send(interaction) {
+  const body = JSON.stringify(interaction);
+  const ts = String(Math.floor(Date.now() / 1000));
+  const sig = toHex(await crypto.subtle.sign('Ed25519', keys.privateKey, new TextEncoder().encode(ts + body)));
+  const waits = [];
+  calls = [];
+  const res = await worker.fetch(new Request('https://bot.test/', { method: 'POST', headers: { 'X-Signature-Ed25519': sig, 'X-Signature-Timestamp': ts }, body }), env, { waitUntil: p => waits.push(p) });
+  await Promise.all(waits);
+  return { status: res.status, body: await res.json(), calls };
+}
+
+const member = (id, nick = null, roles = [], perms = '0', username = 'user' + id) => ({ user: { id, username, global_name: 'Player ' + id }, nick, roles, permissions: perms });
+const shot = { a1: { id: 'a1', filename: 'drop.png', content_type: 'image/png', url: 'https://cdn.test/drop.png' } };
+const submitI = (id, m, tile, note) => ({
+  type: 2, id, token: 'tok' + id, guild_id: 'g1', channel_id: '700', member: m,
+  data: { name: 'submit', options: [{ name: 'tile', type: 3, value: tile }, { name: 'screenshot', type: 11, value: 'a1' },
+    ...(note ? [{ name: 'note', type: 3, value: note }] : [])], resolved: { attachments: shot } },
+});
+const linkI = (id, m, rsn) => ({ type: 2, id, token: 'tok' + id, guild_id: 'g1', channel_id: '700', member: m, data: { name: 'link', options: [{ name: 'rsn', type: 3, value: rsn }] } });
+const auto = (name, value) => ({ type: 4, guild_id: 'g1', data: { name, options: [{ name: name === 'link' ? 'rsn' : 'tile', value, focused: true }] } });
+const subs = () => tabs.Submissions?.d || [];
+const links = () => tabs['Discord links']?.d || [];
+const lastEdit = r => r.calls.filter(c => c.method === 'PATCH' && c.path.includes('@original')).at(-1)?.payload?.content || '';
+const cellOf = (rsn, tile) => progress.d.find(r => r[0] === rsn)[TILES.indexOf(tile) + 1];
+
+// ---------------------------------------------------------------- the tests
+let r = await send(auto('submit', ''));
+check('Autocomplete lists the 9 tiles with what each needs', r.body.data.choices.length === 9 && r.body.data.choices[1].name === 'Milk and Cookies · 3 drops' && r.body.data.choices[0].name === 'Coal · 1 drop', JSON.stringify(r.body.data.choices.slice(0, 2)));
+check('The pubhtml link the website uses is read as CSV', csvAsked.includes('/pub?') && csvAsked.includes('output=csv') && csvAsked.includes('gid=0'), csvAsked);
+r = await send(auto('submit', 'grin'));
+check('Autocomplete finds a tile as you type', r.body.data.choices.length === 1 && r.body.data.choices[0].value === 'The Grinch', JSON.stringify(r.body.data.choices));
+r = await send(auto('link', 'cle'));
+check('/link autocomplete finds players, not the roster or notes', r.body.data.choices.map(c => c.value).join() === 'Cleaned Bong', JSON.stringify(r.body.data.choices));
+r = await send(auto('link', ''));
+check('/link autocomplete lists exactly the players on the table', r.body.data.choices.map(c => c.value).join() === 'Astroferrous,Cleaned Bong,Dirt Leg', JSON.stringify(r.body.data.choices));
+
+const stranger = member('201', 'Gnome Child');
+r = await send(submitI('1001', stranger, 'Coal'));
+check('/submit with an unknown RSN asks them to /link first, nothing posted', lastEdit(r).includes('Use /link with your RSN first') && !r.calls.some(c => c.method === 'POST'), lastEdit(r));
+
+r = await send(linkI('1002', stranger, 'astroferrous'));
+check('/link answers privately straight away', r.body.type === 5 && r.body.data.flags === 64, JSON.stringify(r.body));
+check('/link confirms with the RSN as written on the sheet', lastEdit(r).includes('linked to **Astroferrous**'), lastEdit(r));
+check('The link is saved on a Discord links tab', links()[1]?.[0] === '201' && links()[1]?.[2] === 'Astroferrous', JSON.stringify(links()));
+r = await send(linkI('1003', member('202', 'Imposter'), 'Astroferrous'));
+check('Someone else can\'t link to an RSN that\'s taken', lastEdit(r).includes('already linked to another Discord account'), lastEdit(r));
+r = await send(linkI('1004', stranger, 'Not A Player'));
+check('/link with a name not on the table is refused', lastEdit(r).includes('isn\'t on the Tile Progress table'), lastEdit(r));
+r = await send(linkI('1005', stranger, 'Astroferrous'));
+check('Linking again updates the same row, not a new one', links().filter(x => x[0] === '201').length === 1, JSON.stringify(links()));
+
+r = await send(submitI('1010', stranger, 'milk and cookies', '3rd purple'));
+const receipt = r.calls.find(c => c.method === 'POST' && c.path === '/channels/700/messages');
+const review = r.calls.find(c => c.method === 'POST' && c.path === '/channels/900/messages');
+check('/submit uses the linked RSN on the receipt', receipt?.file && receipt.payload.content.includes('**Milk and Cookies** for **Astroferrous**'), JSON.stringify(receipt?.payload));
+const fields = Object.fromEntries((review?.payload.embeds[0].fields || []).map(f => [f.name, f.value]));
+check('The review card shows RSN, Discord and progress, no team or reward', fields.RSN === 'Astroferrous' && fields.Discord.startsWith('<@201>') && fields.Progress === '0 of 3' && !fields.Team && !fields.Pays, JSON.stringify(fields));
+check('The review card has Approve and Reject', review.payload.components[0].components.map(b => b.custom_id).join() === 'approve:1010:700:5000,reject:1010:700:5000');
+check('The player is told their progress', lastEdit(r).includes('as **Astroferrous**') && lastEdit(r).includes('0 of 3 so far'), lastEdit(r));
+check('The sheet is told it\'s Coxmas', r.calls.find(c => c.sheet === 'submit')?.body.mode === 'coxmas');
+let row = subs().find(x => x[0] === '1010');
+check('Submissions tab uses Coxmas headings and records it as Pending', subs()[0][4] === 'RSN' && subs()[0][5] === 'Tile' && row?.[4] === 'Astroferrous' && row?.[5] === 'Milk and Cookies' && row?.[7] === 'Pending', JSON.stringify([subs()[0], row]));
+
+const bong = member('203', 'cleaned bong');
+r = await send(submitI('1011', bong, 'Coal'));
+check('No /link needed when the Discord nickname is the RSN', lastEdit(r).startsWith('✅') && subs().find(x => x[0] === '1011')?.[4] === 'Cleaned Bong', lastEdit(r));
+const dirt = member('204', null, [], '0', 'dirt leg');
+r = await send(submitI('1012', dirt, 'Milk and Cookies'));
+check('…or when the Discord username is the RSN', subs().find(x => x[0] === '1012')?.[4] === 'Dirt Leg', lastEdit(r));
+r = await send(submitI('1013', stranger, 'Not a tile'));
+check('An unknown tile is refused', lastEdit(r).includes('isn\'t a Coxmas tile'), lastEdit(r));
+
+const reviewMsg = { id: '5001', embeds: [review.payload.embeds[0]] };
+const buttonI = (id, m, custom) => ({ type: 3, id, token: 'tok' + id, guild_id: 'g1', channel_id: '900', member: m, message: reviewMsg, data: { custom_id: custom } });
+const host = member('300', 'Host Person', ['r-host']);
+r = await send(buttonI('2001', stranger, 'approve:1010:700:5000'));
+check('Players can\'t approve', r.body.data?.content?.includes('Only hosts') && cellOf('Astroferrous', 'Milk and Cookies') === '0/3');
+r = await send(buttonI('2002', host, 'approve:1010:700:5000'));
+check('Approve changes the player\'s count from 0/3 to 1/3, as text', cellOf('Astroferrous', 'Milk and Cookies') === '1/3', String(cellOf('Astroferrous', 'Milk and Cookies')));
+check('Other players and tiles are untouched', cellOf('Cleaned Bong', 'Milk and Cookies') === '0/3' && cellOf('Astroferrous', 'Coal') === '0/1');
+const reviewEdit = r.calls.find(c => c.method === 'PATCH' && c.path.includes('@original'));
+check('The review turns green and shows the new progress', reviewEdit?.payload.embeds[0].color === 0x4fb35a && reviewEdit.payload.embeds[0].fields.at(-1).value.includes('Astroferrous now has 1 of 3'), JSON.stringify(reviewEdit?.payload.embeds[0].fields.at(-1)));
+const receiptEdit = r.calls.find(c => c.path === '/channels/700/messages/5000');
+check('The receipt says approved, with progress', receiptEdit?.payload.content.includes('was approved: now 1 of 3.') && !receiptEdit.payload.content.includes('complete'), receiptEdit?.payload.content);
+
+r = await send(buttonI('2003', host, 'approve:1012:700:5004'));
+check('Dirt Leg\'s 2/3 becomes 3/3', cellOf('Dirt Leg', 'Milk and Cookies') === '3/3', String(cellOf('Dirt Leg', 'Milk and Cookies')));
+check('Finishing a tile says so on the receipt', r.calls.find(c => c.path === '/channels/700/messages/5004')?.payload.content.includes('now 3 of 3. Tile complete!'));
+r = await send(submitI('1014', dirt, 'Milk and Cookies'));
+check('A finished tile can\'t be submitted again', lastEdit(r).includes('already finished Milk and Cookies (3 of 3)') && !r.calls.some(c => c.method === 'POST'), lastEdit(r));
+
+r = await send(buttonI('2004', host, 'approve:1011:700:5002'));
+check('Coal (a 1-drop tile) goes from 0/1 to 1/1', cellOf('Cleaned Bong', 'Coal') === '1/1');
+r = await send(buttonI('2005', host, 'approve:1011:700:5002'));
+check('Approving twice is refused', cellOf('Cleaned Bong', 'Coal') === '1/1' && r.calls.some(c => c.path === '/webhooks/111/tok2005' && c.payload.content.includes('already approved')));
+
+// A host finished the tile by hand while a submission waited.
+r = await send(submitI('1015', stranger, 'Coal'));
+progress.d.find(x => x[0] === 'Astroferrous')[1] = '1/1';
+r = await send(buttonI('2006', host, 'approve:1015:700:' + (nextId - 2)));
+check('Approving a tile that\'s already finished is refused', r.calls.some(c => c.path === '/webhooks/111/tok2006' && c.payload.content.includes('already finished Coal')), JSON.stringify(r.calls.map(c => c.payload?.content)));
+
+r = await send({ ...buttonI('2007', host, 'rejectreason:1015:700:5006'), type: 5, data: { custom_id: 'rejectreason:1015:700:5006', components: [{ type: 1, components: [{ type: 4, custom_id: 'reason', value: 'Already done' }] }] } });
+check('Reject records the reason and doesn\'t change the count', subs().find(x => x[0] === '1015')?.[7] === 'Rejected' && cellOf('Astroferrous', 'Coal') === '1/1');
+
+const before = links().length;
+progress.d.find(x => x[0] === 'Astroferrous')[0] = 'Astro Renamed';
+r = await send(submitI('1016', stranger, 'Gift Cards'));
+check('If a linked RSN leaves the table, the player is asked to /link again', lastEdit(r).includes('isn\'t on the Tile Progress table any more') && links().length === before, lastEdit(r));
+progress.d.find(x => x[0] === 'Astro Renamed')[0] = 'Astroferrous';
+
+r = await send(submitI('1017', stranger, 'Gift Cards', '=IMPORTXML("http://evil")'));
+check('A formula in a note is stored as text', subs().find(x => x[0] === '1017')?.[6] === '=IMPORTXML("http://evil")', JSON.stringify(subs().find(x => x[0] === '1017')));
+
+const saved = env.SHEET_SECRET; env.SHEET_SECRET = 'wrong';
+r = await send(linkI('1018', stranger, 'Astroferrous'));
+check('A wrong secret is refused', lastEdit(r).includes('isn\'t allowed to use this sheet'), lastEdit(r));
+env.SHEET_SECRET = saved;
+
+check('The endpoint ignores requests that aren\'t from the bot', JSON.parse(doPost({ postData: { contents: '{"hello":1}' } }).text).error.includes('only for the Submissions bot'));
+check('The endpoint answers a bad request with an error, not a crash', JSON.parse(doPost({ postData: { contents: 'not json' } }).text).ok === false);
+check('Opening the endpoint in a browser says it\'s ready', doGet().text.includes('ready'));
+
+let report = await (await worker.fetch(new Request('https://bot.test/check'), env, { waitUntil() {} })).text();
+check('/check names the event and needs PROGRESS_CSV, not BOUNTIES_CSV', report.includes('Event: Coxmas') && report.includes('OK    PROGRESS_CSV is set') && !report.includes('BOUNTIES_CSV'), report);
+check('/check reads the tiles and players', report.includes('OK    Tile Progress tab: 9 tiles') && report.includes('3 players'), report);
+check('/check confirms the sheet script sees the table', report.includes('OK    Sheet script answers and the secrets match, and it sees 3 players'), report);
+report = await (await worker.fetch(new Request('https://bot.test/check'), { ...env, EVENT_MODE: 'cox' }, { waitUntil() {} })).text();
+check('/check spots a mistyped EVENT_MODE', report.includes('FIX   EVENT_MODE'), report);
+
+r = await send(linkI('1019', stranger, 'Astroferrous'));
+env.EVENT_MODE = '';
+r = await send(linkI('1020', stranger, 'Astroferrous'));
+check('In a team event, /link says it isn\'t needed', r.body.data?.content?.includes('don\'t need /link'), JSON.stringify(r.body));
+
+out.push('', failures ? failures + ' FAILED' : 'All passed');
+document.getElementById('out').innerHTML = out.map(l => `<span class="${l.startsWith('✘') || l.includes('FAILED') ? 'bad' : 'ok'}">${l.replace(/</g, '&lt;')}</span>`).join('\n');
+window.__result = { failures, out };
+</script>

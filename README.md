@@ -1,6 +1,6 @@
 # LoanSharks Submissions bot
 
-A Discord bot for bounty submissions in LoanSharks team events (Pirate Hunt, Landlords, and any event whose sheet has the same Bounties tab).
+A Discord bot for drop submissions in LoanSharks events: team bounty events (Pirate Hunt, Landlords, and any event whose sheet has the same Bounties tab), and the solo Coxmas bingo ([Coxmas mode](#coxmas-mode)).
 
 **For players:** type `/submit`, pick the bounty from the list (it searches as you type), attach your screenshot, and send. The bot posts a receipt in the channel. The receipt changes to ✅ or ❌ (with the reason) once a host has checked it.
 
@@ -18,7 +18,8 @@ The bot refuses a submission before it reaches you when:
 |---|---|---|
 | The bot | A free Cloudflare Worker | `worker.js` |
 | The sheet's side | The event sheet's Apps Script, next to the site's own script | `sheet/bot.gs` |
-| The `/submit` command | Registered once from your PC | `register-commands.ps1` |
+| Coxmas's web address | The Coxmas sheet's Apps Script, next to `bot.gs` | `sheet/coxmas-endpoint.gs` |
+| The `/submit` command (and `/link` for Coxmas) | Registered from your PC | `register-commands.ps1` |
 
 Teams come from Discord roles: give each player the role whose name matches their team's name on the Bounties tab. Capitals and extra spaces don't matter.
 
@@ -88,7 +89,41 @@ The Worker and the Discord bot stay the same. For a new event:
 1. Add `sheet/bot.gs` and `BOT_SECRET` to the new event sheet, and deploy a new version.
 2. In the Worker's settings, change `BOUNTIES_CSV` and `SHEET_URL` to the new sheet's links.
 3. Make the new teams' roles.
+4. If the last event was Coxmas, clear `EVENT_MODE` and run `register-commands.ps1` again without `-Event coxmas`, so `/submit` asks for a bounty again.
+
+## Coxmas mode
+
+Coxmas is a solo event, so the bot works a little differently:
+
+- **Players** type `/link` once with their RSN, picked from the list of players on the leaderboard. Then `/submit` lists the 9 tiles instead of bounties. Players whose Discord nickname or username is already their RSN can skip `/link`.
+- **Hosts** see the RSN, the Discord account and the player's progress on that tile (for example `1 of 3`). **Approve** adds 1 to the player's count on the Tile Progress table (`1/3` becomes `2/3`), so the leaderboard updates by itself. A finished tile can't be submitted or approved again.
+- **No team roles** are needed. Each RSN can be linked to one Discord account; the links are kept on a private **Discord links** tab, where a host can fix a wrong one by editing or deleting its row.
+
+### Switching the bot to Coxmas
+
+1. **The sheet.** The Coxmas sheet has no script yet. In the Coxmas sheet open **Extensions → Apps Script**. Paste all of `sheet/coxmas-endpoint.gs` into the first file (replacing what's there), then click **+** → **Script**, name it `bot`, and paste in all of `sheet/bot.gs`.
+2. **Project Settings** (the gear) → **Script properties** → add `BOT_SECRET` with the same phrase as the Worker's `SHEET_SECRET`.
+3. **Deploy → New deployment** → type **Web app**, Execute as **Me**, Who has access **Anyone** → **Deploy**. Allow access when Google asks, then copy the **Web app URL** (it ends in `/exec`).
+4. **The Worker.** In Cloudflare, under **Settings → Variables and Secrets**, set:
+
+   | Name | Value |
+   |---|---|
+   | `EVENT_MODE` | `coxmas` |
+   | `PROGRESS_CSV` | the Tile Progress tab's Publish to web link. The link the Coxmas website already uses works as it is. |
+   | `SHEET_URL` | the Web app URL from step 3 |
+
+   Then **Deploy**. `BOUNTIES_CSV` isn't used in Coxmas mode and can stay as it is.
+5. Open the Worker's address with `/check` on the end. It should say `Event: Coxmas` and every line should start with `OK`.
+6. **The commands.** Run the register script with `-Event coxmas`, so `/submit` asks for a tile and `/link` appears:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\register-commands.ps1 -ApplicationId <Application ID> -ServerId <Server ID> -Event coxmas
+   ```
+
+7. **Try it.** `/link` yourself, `/submit` a tile with any screenshot, reject it with the reason `test`, and check the receipt. Rejecting leaves the leaderboard as it was.
+
+The counts on the Tile Progress table stay typed text like `0/3`, so hosts can still change them by hand. Every player needs a count in every tile column (`0/1` rather than blank), as the website already expects.
 
 ## Testing
 
-`test/harness.html` runs the real `worker.js` and `sheet/bot.gs` against a pretend Discord server and a pretend sheet. Serve this folder (for example `python -m http.server 8770`) and open `http://localhost:8770/test/harness.html`. Every line should show ✔.
+`test/harness.html` (team events) and `test/coxmas.html` (Coxmas mode) run the real `worker.js` and sheet scripts against a pretend Discord server and a pretend sheet. Serve this folder (for example `python -m http.server 8770`) and open `http://localhost:8770/test/harness.html` or `http://localhost:8770/test/coxmas.html`. Every line should show ✔.

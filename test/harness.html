@@ -6,7 +6,7 @@
 <pre id="out">Running…</pre>
 <script type="module">
 // Runs the real worker.js and sheet/bot.gs against a pretend Discord server and a pretend event sheet.
-import worker from '../worker.js';
+const { default: worker } = await import('../worker.js?v=' + Date.now());   // always the latest file, never a cached copy
 
 const out = [];
 let failures = 0;
