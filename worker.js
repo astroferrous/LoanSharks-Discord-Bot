@@ -28,6 +28,7 @@ const API = 'https://discord.com/api/v10';
 const EPHEMERAL = 64;
 const NO_PINGS = { parse: [] };
 const COLOURS = { pending: 0xe9c046, approved: 0x4fb35a, rejected: 0xd9463e };
+const APPROVED_REACTIONS = ['\u{1F988}', '\u{1F916}'];   // shark, robot: added to an approved receipt, in this order
 const CACHE_SECONDS = 60;
 const IMAGE_TYPES = /^image\/(png|jpe?g|gif|webp)$/i;
 
@@ -210,11 +211,13 @@ async function finishApprove(i, env, id, channel, receipt) {
     await editReview(i, env, 'approved', `\u2705 Approved by ${reviewer} \u00B7 ${done.team} now has ${progress(done)}`);
     await editReceipt(env, channel, receipt,
       `\u2705 <@${done.playerId}>'s **${done.bounty}** for **${done.team}** was approved: now ${progress(done)}.${finished}`);
+    await celebrate(i, env, channel, receipt);
     return;
   }
   await editReview(i, env, 'approved', `\u2705 Approved by ${reviewer} \u00B7 team now has ${claims(done)}`);
   await editReceipt(env, channel, receipt,
     `\u2705 <@${done.playerId}>'s **${done.bounty}** for **${done.team}** was approved: +${done.reward} ${done.rewardLabel.toLowerCase()}.`);
+  await celebrate(i, env, channel, receipt);
 }
 
 function rejectReason(i, env, ctx) {
@@ -244,6 +247,18 @@ async function editReview(i, env, status, line) {
 async function editReceipt(env, channel, receipt, content) {
   if (!channel || !receipt) return;
   await discord(env, 'PATCH', `/channels/${channel}/messages/${receipt}`, { content, allowed_mentions: NO_PINGS });
+}
+
+// Reacts to an approved receipt. The approval is already saved by now, so a failure here only tells the host.
+async function celebrate(i, env, channel, receipt) {
+  if (!channel || !receipt) return;
+  try {
+    for (const emoji of APPROVED_REACTIONS) {
+      await discord(env, 'PUT', `/channels/${channel}/messages/${receipt}/reactions/${encodeURIComponent(emoji)}/@me`);
+    }
+  } catch (err) {
+    await followUp(i, env, '\u26A0\uFE0F The submission was approved, but I couldn\'t react to the receipt. Check that I have Add Reactions and Read Message History in that channel. ' + errorText(err));
+  }
 }
 
 function isHost(member, env) {

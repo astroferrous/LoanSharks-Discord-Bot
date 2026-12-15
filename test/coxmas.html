@@ -84,6 +84,9 @@ const env = {
   PROGRESS_CSV: 'https://docs.google.com/spreadsheets/d/e/COX/pubhtml/sheet?headers=false&gid=0',
   SHEET_URL: 'https://script.test/exec', SHEET_SECRET: 'sheet secret phrase',
 };
+let refuseReactions = false;
+const reactions = r => r.calls.filter(c => c.path?.includes('/reactions/')).map(c => c.method + ' ' + decodeURIComponent(c.path)).join();
+const bothReactions = (channel, id) => ['\u{1F988}', '\u{1F916}'].map(e => `PUT /channels/${channel}/messages/${id}/reactions/${e}/@me`).join();
 let calls = [], nextId = 5000, csvAsked = '';
 const csv = () => progress.d.map(r => r.map(v => '"' + String(v instanceof Date ? '12/12/2026' : v).replace(/"/g, '""') + '"').join(',')).join('\n');
 window.fetch = async (url, opts = {}) => {
@@ -102,6 +105,7 @@ window.fetch = async (url, opts = {}) => {
     else if (opts.body) payload = JSON.parse(opts.body);
     calls.push({ method: opts.method, path, payload, file });
     if (path.endsWith('/roles')) throw new Error('Coxmas mode should not need roles');
+    if (path.includes('/reactions/')) return refuseReactions ? new Response('{"message": "Missing Permissions", "code": 50013}', { status: 403 }) : new Response(null, { status: 204 });
     if (path === '/users/@me') return new Response(JSON.stringify({ username: 'LoanSharks Bounties' }));
     if (opts.method === 'POST' && path.startsWith('/channels/')) return new Response(JSON.stringify({ id: String(nextId++) }));
     return new Response(JSON.stringify({ id: 'x' }));
@@ -193,6 +197,7 @@ const reviewEdit = r.calls.find(c => c.method === 'PATCH' && c.path.includes('@o
 check('The review turns green and shows the new progress', reviewEdit?.payload.embeds[0].color === 0x4fb35a && reviewEdit.payload.embeds[0].fields.at(-1).value.includes('Astroferrous now has 1 of 3'), JSON.stringify(reviewEdit?.payload.embeds[0].fields.at(-1)));
 const receiptEdit = r.calls.find(c => c.path === '/channels/700/messages/5000');
 check('The receipt says approved, with progress', receiptEdit?.payload.content.includes('was approved: now 1 of 3.') && !receiptEdit.payload.content.includes('complete'), receiptEdit?.payload.content);
+check('The approved receipt gets a shark, then a robot', reactions(r) === bothReactions(700, 5000), reactions(r));
 
 r = await send(buttonI('2003', host, 'approve:1012:700:5004'));
 check('Dirt Leg\'s 2/3 becomes 3/3', cellOf('Dirt Leg', 'Milk and Cookies') === '3/3', String(cellOf('Dirt Leg', 'Milk and Cookies')));
@@ -200,8 +205,12 @@ check('Finishing a tile says so on the receipt', r.calls.find(c => c.path === '/
 r = await send(submitI('1014', dirt, 'Milk and Cookies'));
 check('A finished tile can\'t be submitted again', lastEdit(r).includes('already finished Milk and Cookies (3 of 3)') && !r.calls.some(c => c.method === 'POST'), lastEdit(r));
 
+refuseReactions = true;
 r = await send(buttonI('2004', host, 'approve:1011:700:5002'));
+refuseReactions = false;
 check('Coal (a 1-drop tile) goes from 0/1 to 1/1', cellOf('Cleaned Bong', 'Coal') === '1/1');
+check('If Discord refuses the reactions, the approval still stands and the host is told', r.calls.find(c => c.path === '/channels/700/messages/5002')?.payload.content.includes('was approved')
+  && r.calls.some(c => c.path === '/webhooks/111/tok2004' && c.payload.content.includes('Add Reactions')), JSON.stringify(r.calls.map(c => c.payload?.content)));
 r = await send(buttonI('2005', host, 'approve:1011:700:5002'));
 check('Approving twice is refused', cellOf('Cleaned Bong', 'Coal') === '1/1' && r.calls.some(c => c.path === '/webhooks/111/tok2005' && c.payload.content.includes('already approved')));
 

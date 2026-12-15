@@ -32,7 +32,7 @@ You need: admin rights in the Discord server, a free Cloudflare account, and the
 1. Go to the [Discord Developer Portal](https://discord.com/developers/applications) → **New Application**. Name it (for example "LoanSharks Bounties").
 2. On **General Information**, copy the **Application ID** and **Public Key**. You'll need both.
 3. On **Bot**, click **Reset Token** and copy the token. Keep it private: anyone with it can act as the bot. Leave every Privileged Gateway Intent off; the bot doesn't need them.
-4. On **Installation**, untick User Install. Under Guild Install add the scopes `bot` and `applications.commands`, and the permissions **View Channels**, **Send Messages**, **Attach Files** and **Embed Links**. Open the Install Link and add the bot to your server.
+4. On **Installation**, untick User Install. Under Guild Install add the scopes `bot` and `applications.commands`, and the permissions **View Channels**, **Send Messages**, **Attach Files**, **Embed Links**, **Add Reactions** and **Read Message History**. Open the Install Link and add the bot to your server.
 
 ### 2. Set up the server
 

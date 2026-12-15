@@ -73,6 +73,9 @@ const env = {
   BOUNTIES_CSV: 'https://sheet.test/bounties.csv', SHEET_URL: 'https://script.test/exec', SHEET_SECRET: 'sheet secret phrase',
 };
 const ROLES = [{ id: 'r-khan', name: 'Khan\'s Canoe' }, { id: 'r-astro', name: 'astro knots' }, { id: 'r-host', name: 'Host' }];
+let refuseReactions = false;
+const reactions = r => r.calls.filter(c => c.path?.includes('/reactions/')).map(c => c.method + ' ' + decodeURIComponent(c.path)).join();
+const bothReactions = (channel, id) => ['\u{1F988}', '\u{1F916}'].map(e => `PUT /channels/${channel}/messages/${id}/reactions/${e}/@me`).join();
 let calls = [], nextId = 5000;
 const csv = () => bounties.d.map(r => r.map(v => '"' + String(v).replace(/"/g, '""') + '"').join(',')).join('\n');
 window.fetch = async (url, opts = {}) => {
@@ -91,6 +94,7 @@ window.fetch = async (url, opts = {}) => {
     else if (opts.body) payload = JSON.parse(opts.body);
     calls.push({ method: opts.method, path, payload, file, auth: opts.headers?.Authorization });
     if (path.endsWith('/roles')) return new Response(JSON.stringify(ROLES));
+    if (path.includes('/reactions/')) return refuseReactions ? new Response('{"message": "Missing Permissions", "code": 50013}', { status: 403 }) : new Response(null, { status: 204 });
     if (path === '/users/@me') return new Response(JSON.stringify({ username: 'LoanSharks Bounties' }));
     if (opts.method === 'POST' && path.startsWith('/channels/')) return new Response(JSON.stringify({ id: String(nextId++) }));
     return new Response(JSON.stringify({ id: 'x' }));
@@ -183,10 +187,12 @@ check('The review turns green, says who approved, and loses its buttons', review
   && reviewEdit.payload.components.length === 0 && reviewEdit.payload.embeds[0].fields.at(-1).value.includes('Approved by Astroferrous · team now has 1 of 3 claims'), JSON.stringify(reviewEdit?.payload));
 const receiptEdit = r.calls.find(c => c.method === 'PATCH' && c.path === '/channels/700/messages/5000');
 check('The player\'s receipt says it was approved', receiptEdit && receiptEdit.payload.content.includes('was approved: +2 rolls'), JSON.stringify(receiptEdit?.payload));
+check('The approved receipt gets a shark, then a robot', reactions(r) === bothReactions(700, 5000), reactions(r));
 
 r = await send(buttonI('2003', host, 'approve:1001:700:5000'));
 check('Approving twice is refused, and the count stays at 1', bounties.d[1][6] === 1 && r.calls.some(c => c.method === 'POST' && c.path === '/webhooks/111/tok2003' && c.payload.content.includes('already approved')),
   JSON.stringify(r.calls.map(c => c.payload?.content)));
+check('A refused approval adds no reactions', reactions(r) === '', reactions(r));
 
 const admin = member('301', [], String(0x8));
 r = await send(buttonI('2004', admin, 'reject:1007:700:5002'));
@@ -198,6 +204,7 @@ row = subs().find(x => x[0] === '1007');
 check('Reject records the reason and doesn\'t change the claims', row[7] === 'Rejected' && row[10] === 'The passphrase isn\'t visible.' && bounties.d[1][7] === 2, JSON.stringify(row));
 const rejectReceipt = r.calls.find(c => c.method === 'PATCH' && c.path === '/channels/700/messages/5002');
 check('The player\'s receipt shows the reason', rejectReceipt && rejectReceipt.payload.content.includes('wasn\'t approved: The passphrase isn\'t visible.'), JSON.stringify(rejectReceipt?.payload));
+check('A rejected receipt gets no reactions', reactions(r) === '', reactions(r));
 check('The review turns red', edits(r)[0]?.payload.embeds[0].color === 0xd9463e);
 
 // The host reached the limit by hand while a submission waited.
